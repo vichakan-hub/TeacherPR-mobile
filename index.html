@@ -4756,7 +4756,84 @@ async function saveRetestRequest(key){
 
     function getAdviserRoomKey(row){return [row.academic_year,row.term,row.class_level,row.room].map(x=>safeText(x,'')).join('|');}
     function getSelectedAdviserRoom(){return state.adviserRooms.find(r=>getAdviserRoomKey(r)===state.selectedAdviserRoomKey)||null;}
-    async function loadAdviserRooms(){try{if(!state.currentUser?.id)return; const year=safeNum(el('adviserYear')?.value)||state.adviserSettings?.academic_year||getCurrentAcademicYear(); const term=safeNum(el('adviserTerm')?.value)||state.adviserSettings?.term||getCurrentTerm(); const {data,error}=await supabaseClient.from('teacher_advisers').select('id,teacher_id,academic_year,term,class_level,room,adviser_role').eq('teacher_id',state.currentUser.id).eq('academic_year',year).eq('term',term).order('class_level',{ascending:true}).order('room',{ascending:true}); if(error)throw error; state.adviserRooms=data||[]; renderAdviserRoomOptions(state.adviserRooms); setStatus('adviserStatus',state.adviserRooms.length?`พบห้องที่ปรึกษา ${state.adviserRooms.length} ห้อง`:'ไม่พบข้อมูลห้องที่ปรึกษาในปี/เทอมที่เลือก',state.adviserRooms.length?'success':'warn');}catch(err){state.adviserRooms=[]; renderAdviserRoomOptions([]); setStatus('adviserStatus',err.message||'โหลดห้องที่ปรึกษาไม่สำเร็จ','error');}}
+    
+async function loadAdviserRooms() {
+  try {
+    if (!state.currentUser?.id) return;
+
+    const year =
+      safeNum(el('adviserYear')?.value) ||
+      state.adviserSettings?.academic_year ||
+      getCurrentAcademicYear();
+
+    const term =
+      safeNum(el('adviserTerm')?.value) ||
+      state.adviserSettings?.term ||
+      getCurrentTerm();
+
+    if (!state.teacherSessionToken) {
+      throw new Error(
+        'ไม่พบ Teacher Session Token กรุณาเข้าสู่ระบบใหม่'
+      );
+    }
+
+    // โหลดห้องที่ปรึกษาผ่าน RPC ที่ตรวจสอบ Session
+    const { data, error } = await supabaseClient.rpc(
+      'teacher_get_adviser_rooms_session',
+      {
+        p_token: state.teacherSessionToken,
+        p_academic_year: Number(year),
+        p_term: Number(term)
+      }
+    );
+
+    if (error) throw error;
+
+    state.adviserRooms = Array.isArray(data)
+      ? data
+      : [];
+
+    // จัดเรียงชั้นและห้อง
+    state.adviserRooms.sort((a, b) => {
+      const classCompare = String(a.class_level || '')
+        .localeCompare(
+          String(b.class_level || ''),
+          'th',
+          { numeric: true }
+        );
+
+      if (classCompare !== 0) return classCompare;
+
+      return String(a.room || '').localeCompare(
+        String(b.room || ''),
+        'th',
+        { numeric: true }
+      );
+    });
+
+    renderAdviserRoomOptions(state.adviserRooms);
+
+    setStatus(
+      'adviserStatus',
+      state.adviserRooms.length
+        ? `พบห้องที่ปรึกษา ${state.adviserRooms.length} ห้อง`
+        : 'ไม่พบข้อมูลห้องที่ปรึกษาในปี/เทอมที่เลือก',
+      state.adviserRooms.length ? 'success' : 'warn'
+    );
+
+  } catch (err) {
+    state.adviserRooms = [];
+
+    renderAdviserRoomOptions([]);
+
+    setStatus(
+      'adviserStatus',
+      err.message || 'โหลดห้องที่ปรึกษาไม่สำเร็จ',
+      'error'
+    );
+  }
+}
+
     async function loadAdviserRoomsAndStudentsIfSelected(){
   await loadAdviserRooms();
 
