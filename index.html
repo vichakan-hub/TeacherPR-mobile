@@ -3401,49 +3401,6 @@ async function logout(){
     function getRetestStatusText(status){const s=safeText(status,''); if(s==='pending_approval')return 'รออนุมัติ'; if(s==='approved')return 'อนุมัติแล้ว'; if(s==='rejected')return 'ไม่อนุมัติ'; return 'ยังไม่ส่งผล';}
     function getRetestStatusClass(status){const s=safeText(status,''); if(s==='pending_approval')return 'pending'; if(s==='approved')return 'approved'; if(s==='rejected')return 'rejected'; return 'none';}
     function retestStatusBadge(status){return `<span class="badge badge-${getRetestStatusClass(status)}">${escapeHtml(getRetestStatusText(status))}</span>`;}
-
-/* TeacherPR student status guard (2026-11-28)
- * Student status is not account is_active. Read only the identities
- * already returned to this screen; never use cached status for a save.
- * Current rosters use เรียนอยู่; historical/retest rows exclude ลาออก
- * without dropping other known statuses such as graduated students.
- */
-async function teacherFilterStudentStatusRows(rows, { currentOnly = false } = {}){
-  const source = Array.isArray(rows) ? rows : [];
-  if(!source.length) return [];
-  const key = value => String(value ?? '').trim();
-  const sidKey = value => key(value).replace(/\.0$/, '');
-  const ids = [...new Set(source.map(row => key(row.student_id)).filter(Boolean))];
-  const sids = [...new Set(source.filter(row => !key(row.student_id))
-    .map(row => sidKey(row.student_code ?? row.sid)).filter(Boolean))];
-  const byId = new Map(), bySid = new Map();
-  for(const [field, values] of [['id', ids], ['sid', sids]]){
-    for(let offset = 0; offset < values.length; offset += 100){
-      const {data, error} = await supabaseClient.from('students')
-        .select('id,sid,student_status').in(field, values.slice(offset, offset + 100));
-      if(error) throw new Error('ตรวจสอบสถานะนักเรียนไม่สำเร็จ: ' + (error.message || 'เกิดข้อผิดพลาด'));
-      for(const student of (data || [])){
-        byId.set(key(student.id), student);
-        bySid.set(sidKey(student.sid), student);
-      }
-    }
-  }
-  return source.filter(row => {
-    const id = key(row.student_id);
-    const student = id ? byId.get(id) : bySid.get(sidKey(row.student_code ?? row.sid));
-    const status = key(student?.student_status);
-    if(!status) return false;
-    return currentOnly ? status === 'เรียนอยู่' : status !== 'ลาออก';
-  });
-}
-
-async function teacherAssertStudentStatusRows(rows, options = {}){
-  const allowed = await teacherFilterStudentStatusRows(rows, options);
-  if(allowed.length !== rows.length){
-    throw new Error('มีนักเรียนลาออกหรือไม่สามารถยืนยันสถานะได้ กรุณาโหลดรายชื่อใหม่ก่อนบันทึก');
-  }
-}
-
     function getRetestRowKey(row){return String(row.grade_result_id || row.id || '');}
     function updateRetestSummary(rows){
   const allRows = Array.isArray(rows) ? rows : [];
@@ -3849,11 +3806,11 @@ async function loadRetestRows({ resetFilter = true } = {}){
       'info'
     );
 
-    const base = await teacherFilterStudentStatusRows(await fetchRetestRowsBase(
+    const base = await fetchRetestRowsBase(
       yearText ? safeNum(yearText) : null,
       termText ? safeNum(termText) : null,
       studentCode
-    ));
+    );
 
     const map = await fetchRetestRequests(
       base
@@ -4432,8 +4389,6 @@ function bindRetestButtons(){
    * =====================================================
    */
 
-  await teacherAssertStudentStatusRows([row]);
-
   const { data, error } =
     await supabaseClient.rpc(
       'teacher_cancel_retest_request_session',
@@ -4689,9 +4644,7 @@ async function saveRetestRequest(key){
     );
 
 
-    await teacherAssertStudentStatusRows([row]);
-
-  const { data, error } =
+    const { data, error } =
       await supabaseClient.rpc(
         'teacher_submit_retest_request_session',
         {
@@ -5147,7 +5100,7 @@ async function fetchStudentGradeFlags(
     function getClassGroupByClassLevel(c){if(['ม.1','ม.2','ม.3'].includes(c))return {entry_level:'ม.1',labels:LOWER_TERM_LABELS}; if(['ม.4','ม.5','ม.6'].includes(c))return {entry_level:'ม.4',labels:UPPER_TERM_LABELS}; return {entry_level:'',labels:[]};}
     function getBaseAcademicYearByStudentAndRoom(student,room){const ey=safeNum(student.entry_academic_year); const elv=safeText(student.entry_level,''); if(ey&&(elv==='ม.1'||elv==='ม.4'))return ey; const ry=safeNum(room?.academic_year); const rc=safeText(room?.class_level,''); if(!ry)return null; if(rc==='ม.1'||rc==='ม.4')return ry; if(rc==='ม.2'||rc==='ม.5')return ry-1; if(rc==='ม.3'||rc==='ม.6')return ry-2; return null;}
     function getTermPlansForStudent(student,room){const roomClass=safeText(room?.class_level||student.computed_class_level,''); const group=getClassGroupByClassLevel(roomClass); const base=getBaseAcademicYearByStudentAndRoom(student,room); if(!base||!group.labels.length)return []; return group.labels.map(item=>{let offset=0; if(item.class_level==='ม.2'||item.class_level==='ม.5')offset=1; if(item.class_level==='ม.3'||item.class_level==='ม.6')offset=2; return {...item,academic_year:base+offset,key:`${base+offset}|${item.term}`};});}
-    async function loadAdviserStudents(){try{const selectedKey=safeText(el('adviserRoomSelect').value,''); state.selectedAdviserRoomKey=selectedKey; if(!selectedKey){renderAdviserStudents([]); resetAdviserSummary(); setStatus('adviserStatus','กรุณาเลือกห้องที่ปรึกษา','warn'); return;} const room=getSelectedAdviserRoom(); if(!room)throw new Error('ไม่พบข้อมูลห้องที่เลือก'); showLoading('กำลังโหลดรายชื่อนักเรียน...'); setStatus('adviserStatus','กำลังโหลดรายชื่อนักเรียน...','info'); const keyword=safeText(el('adviserKeyword').value,'').toLowerCase(); const year=safeNum(room.academic_year); const targetClass=safeText(room.class_level,''); const targetRoom=safeText(room.room,''); let query=supabaseClient.from('students').select('id,sid,raw_full_name,current_room,current_no,entry_academic_year,entry_level,is_active').eq('student_status','เรียนอยู่').eq('current_room',targetRoom).order('current_no',{ascending:true}).order('raw_full_name',{ascending:true}); if(targetClass==='ม.1')query=query.eq('entry_academic_year',year).eq('entry_level','ม.1'); else if(targetClass==='ม.2')query=query.eq('entry_academic_year',year-1).eq('entry_level','ม.1'); else if(targetClass==='ม.3')query=query.eq('entry_academic_year',year-2).eq('entry_level','ม.1'); else if(targetClass==='ม.4')query=query.eq('entry_academic_year',year).eq('entry_level','ม.4'); else if(targetClass==='ม.5')query=query.eq('entry_academic_year',year-1).eq('entry_level','ม.4'); else if(targetClass==='ม.6')query=query.eq('entry_academic_year',year-2).eq('entry_level','ม.4'); const {data,error}=await query; if(error)throw error; let students=data||[]; if(keyword){students=students.filter(s=>safeText(s.sid,'').toLowerCase().includes(keyword)||safeText(s.raw_full_name,'').toLowerCase().includes(keyword));} 
+    async function loadAdviserStudents(){try{const selectedKey=safeText(el('adviserRoomSelect').value,''); state.selectedAdviserRoomKey=selectedKey; if(!selectedKey){renderAdviserStudents([]); resetAdviserSummary(); setStatus('adviserStatus','กรุณาเลือกห้องที่ปรึกษา','warn'); return;} const room=getSelectedAdviserRoom(); if(!room)throw new Error('ไม่พบข้อมูลห้องที่เลือก'); showLoading('กำลังโหลดรายชื่อนักเรียน...'); setStatus('adviserStatus','กำลังโหลดรายชื่อนักเรียน...','info'); const keyword=safeText(el('adviserKeyword').value,'').toLowerCase(); const year=safeNum(room.academic_year); const targetClass=safeText(room.class_level,''); const targetRoom=safeText(room.room,''); let query=supabaseClient.from('students').select('id,sid,raw_full_name,current_room,current_no,entry_academic_year,entry_level,is_active').eq('is_active',true).eq('current_room',targetRoom).order('current_no',{ascending:true}).order('raw_full_name',{ascending:true}); if(targetClass==='ม.1')query=query.eq('entry_academic_year',year).eq('entry_level','ม.1'); else if(targetClass==='ม.2')query=query.eq('entry_academic_year',year-1).eq('entry_level','ม.1'); else if(targetClass==='ม.3')query=query.eq('entry_academic_year',year-2).eq('entry_level','ม.1'); else if(targetClass==='ม.4')query=query.eq('entry_academic_year',year).eq('entry_level','ม.4'); else if(targetClass==='ม.5')query=query.eq('entry_academic_year',year-1).eq('entry_level','ม.4'); else if(targetClass==='ม.6')query=query.eq('entry_academic_year',year-2).eq('entry_level','ม.4'); const {data,error}=await query; if(error)throw error; let students=data||[]; if(keyword){students=students.filter(s=>safeText(s.sid,'').toLowerCase().includes(keyword)||safeText(s.raw_full_name,'').toLowerCase().includes(keyword));} 
 const flags =
   await fetchStudentGradeFlags(
     students.map(s => s.id),
